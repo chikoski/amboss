@@ -37,6 +37,13 @@ unsafe impl GlobalAlloc for BumpAlloc {
 #[global_allocator]
 static ALLOC: BumpAlloc = BumpAlloc;
 
+/// Canonical ABI reallocation entrypoint required by the Wasm Component Model.
+///
+/// # Safety
+/// Must be called according to the Canonical ABI `cabi_realloc` contract:
+/// `align` must be a non-zero power of two, and when `old_ptr` is non-null with
+/// `old_size > 0` it must point to a valid previously allocated region of at least
+/// `old_size` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cabi_realloc(
     old_ptr: *mut u8,

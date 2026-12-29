@@ -497,3 +497,141 @@ fn init_config_creates_template_and_refuses_overwrite() {
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn agent_session_handles_zero_max_iterations_unknown_tool_and_invalid_task_args() {
+    let mut zero_cfg = config_with_task();
+    zero_cfg.llm.max_iterations = 0;
+
+    let (empty_llm, empty_reqs) = ScriptedLlm::new(vec![]);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let js = MockJsExecutor {
+        events: Arc::clone(&events),
+        results: Mutex::new(VecDeque::new()),
+    };
+    let tasks = MockTaskRunner {
+        events: Arc::clone(&events),
+        results: Mutex::new(VecDeque::new()),
+    };
+
+    let mut zero_session = AgentSession::new(&zero_cfg, &empty_llm, &js, &tasks);
+    let outcome = zero_session
+        .run_turn("hello", &mut |_| {}, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        AgentOutcome::MaxIterationsReached { iterations: 0 }
+    );
+    assert!(empty_reqs.lock().unwrap().is_empty());
+
+    // Unknown tool and malformed run_task args must return structured error responses without panicking.
+    let cfg = config_with_task();
+    let calls = vec![
+        ToolCall {
+            id: None,
+            name: "no_such_tool".to_owned(),
+            args: json!({}),
+            thought_signature: None,
+        },
+        ToolCall {
+            id: None,
+            name: RUN_TASK_TOOL_NAME.to_owned(),
+            args: json!({ "task": "test", "args": "not-an-array" }),
+            thought_signature: None,
+        },
+        ToolCall {
+            id: None,
+            name: RUN_TASK_TOOL_NAME.to_owned(),
+            args: json!({ "task": "test", "args": [123] }),
+            thought_signature: None,
+        },
+        ToolCall {
+            id: None,
+            name: RUN_TASK_TOOL_NAME.to_owned(),
+            args: json!({}),
+            thought_signature: None,
+        },
+    ];
+    let (llm, reqs) = ScriptedLlm::new(vec![
+        LlmResponse {
+            text: String::new(),
+            parts: calls
+                .iter()
+                .cloned()
+                .map(ContentPart::FunctionCall)
+                .collect(),
+            tool_calls: calls,
+        },
+        LlmResponse {
+            text: "recovered".to_owned(),
+            parts: vec![ContentPart::text("recovered")],
+            tool_calls: Vec::new(),
+        },
+    ]);
+
+    let mut session = AgentSession::new(&cfg, &llm, &js, &tasks);
+    let mut tool_statuses = Vec::new();
+    let outcome = session
+        .run_turn("test bad calls", &mut |_| {}, &mut |ev| {
+            tool_statuses.push((ev.tool_name.clone(), ev.ok));
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        AgentOutcome::Completed {
+            final_text: "recovered".to_owned(),
+            iterations: 2
+        }
+    );
+    assert_eq!(
+        tool_statuses,
+        vec![
+            ("no_such_tool".to_owned(), false),
+            (RUN_TASK_TOOL_NAME.to_owned(), false),
+            (RUN_TASK_TOOL_NAME.to_owned(), false),
+            (RUN_TASK_TOOL_NAME.to_owned(), false),
+        ]
+    );
+    let sent = reqs.lock().unwrap();
+    assert_eq!(sent[1].messages[2].parts.len(), 4);
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn agent_session_preserves_consistent_history_on_llm_error() {
+    struct FailingLlm;
+
+    #[async_trait]
+    impl LlmProvider for FailingLlm {
+        async fn generate(
+            &self,
+            _request: &LlmRequest,
+            _on_text_delta: &mut (dyn FnMut(&str) + Send),
+        ) -> Result<LlmResponse, LlmError> {
+            Err(LlmError::Transport("network down".to_owned()))
+        }
+    }
+
+    let cfg = AmbossConfig::default();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let js = MockJsExecutor {
+        events: Arc::clone(&events),
+        results: Mutex::new(VecDeque::new()),
+    };
+    let tasks = MockTaskRunner {
+        events,
+        results: Mutex::new(VecDeque::new()),
+    };
+    let llm = FailingLlm;
+    let mut session = AgentSession::new(&cfg, &llm, &js, &tasks);
+
+    let err = session
+        .run_turn("ping", &mut |_| {}, &mut |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LlmError::Transport(_)));
+    // Only the user message was pushed; no dangling model/functionResponse entries exist.
+    assert_eq!(session.history().len(), 1);
+}

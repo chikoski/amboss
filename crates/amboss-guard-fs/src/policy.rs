@@ -153,11 +153,7 @@ impl PolicyRule {
     /// True if this rule targets a strict descendant of `dir`.
     fn is_strict_descendant_of(&self, dir: &RelPath) -> bool {
         self.canon.len() > dir.canon.len()
-            && self
-                .canon
-                .iter()
-                .zip(dir.canon.iter())
-                .all(|(a, b)| a == b)
+            && self.canon.iter().zip(dir.canon.iter()).all(|(a, b)| a == b)
     }
 }
 
@@ -172,7 +168,8 @@ pub struct CompiledPolicy {
 
 impl CompiledPolicy {
     pub fn compile(policy: &FsPolicy) -> Result<Self, SandboxError> {
-        let mut readonly = Vec::with_capacity(SYSTEM_READONLY_PATHS.len() + policy.readonly_paths.len());
+        let mut readonly =
+            Vec::with_capacity(SYSTEM_READONLY_PATHS.len() + policy.readonly_paths.len());
         // System defaults are always included and cannot be disabled.
         for sys in SYSTEM_READONLY_PATHS {
             readonly.push(PolicyRule::from_raw(sys)?);

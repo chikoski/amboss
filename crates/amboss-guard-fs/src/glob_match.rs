@@ -21,7 +21,9 @@ impl GlobMatcher {
         let trimmed = raw.strip_prefix("./").unwrap_or(raw);
         let trimmed = trimmed.strip_prefix('/').unwrap_or(trimmed);
         if trimmed.is_empty() {
-            return Err(SandboxError::invalid_input("glob pattern must not be empty"));
+            return Err(SandboxError::invalid_input(
+                "glob pattern must not be empty",
+            ));
         }
         validate_brackets(trimmed)?;
         let match_basename = !trimmed.contains('/');
@@ -156,8 +158,7 @@ fn match_rec(
                 }
             }
             '[' => {
-                if let Some((matched, next_pi)) = match_char_class(pat, pi, text.get(ti).copied())
-                {
+                if let Some((matched, next_pi)) = match_char_class(pat, pi, text.get(ti).copied()) {
                     if matched && (!slash_is_literal || text.get(ti) != Some(&'/')) {
                         match_rec(pat, text, next_pi, ti + 1, slash_is_literal, memo, stride)
                     } else {

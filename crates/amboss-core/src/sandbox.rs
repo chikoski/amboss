@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -109,13 +110,23 @@ impl RunJsResult {
 /// 2. `AMBOSS_SANDBOX_WASM` environment variable
 /// 3. Compile-time embedded bytes via `include_bytes!`
 pub fn resolve_sandbox_wasm(override_path: Option<&Path>) -> Result<Vec<u8>> {
+    let env_val = env::var_os(SANDBOX_WASM_ENV);
+    resolve_sandbox_wasm_with_env(override_path, env_val.as_deref())
+}
+
+/// Pure variant of [`resolve_sandbox_wasm`] accepting an explicit environment value
+/// so precedence can be tested without mutating process-global environment variables.
+pub fn resolve_sandbox_wasm_with_env(
+    override_path: Option<&Path>,
+    env_path: Option<&OsStr>,
+) -> Result<Vec<u8>> {
     if let Some(path) = override_path {
         return fs::read(path)
             .with_context(|| format!("failed to read sandbox wasm from {}", path.display()));
     }
 
-    if let Some(env_path) = env::var_os(SANDBOX_WASM_ENV) {
-        let path = Path::new(&env_path);
+    if let Some(env_path) = env_path {
+        let path = Path::new(env_path);
         return fs::read(path).with_context(|| {
             format!(
                 "failed to read sandbox wasm from {SANDBOX_WASM_ENV}={}",
@@ -651,5 +662,36 @@ mod tests {
         let f = inst.get_typed_func::<(), ()>(&mut store, "f").unwrap();
         let err = f.call(&mut store, ()).unwrap_err();
         assert_eq!(err.downcast_ref::<Trap>(), Some(&Trap::Interrupt));
+    }
+
+    mod prop_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn prop_aggregate_limits_never_exceeds_budget(
+                max_budget in 0usize..=4096,
+                steps in prop::collection::vec((0usize..=1024, 0usize..=1024), 1..32),
+            ) {
+                let hit = Arc::new(AtomicBool::new(false));
+                let mut limits = AggregateLimits::new(max_budget, Arc::clone(&hit));
+                let mut expected_total = 0usize;
+
+                for (current, delta) in steps {
+                    let desired = current.saturating_add(delta);
+                    let allowed = limits.memory_growing(current, desired, None).unwrap();
+                    if expected_total.saturating_add(delta) <= max_budget {
+                        prop_assert!(allowed);
+                        expected_total = expected_total.saturating_add(delta);
+                    } else {
+                        prop_assert!(!allowed);
+                        prop_assert!(hit.load(Ordering::Relaxed));
+                    }
+                    prop_assert!(limits.total_memory_bytes <= max_budget);
+                    prop_assert_eq!(limits.total_memory_bytes, expected_total);
+                }
+            }
+        }
     }
 }

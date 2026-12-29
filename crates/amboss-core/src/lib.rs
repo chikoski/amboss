@@ -17,6 +17,6 @@ pub use config::{
 };
 pub use sandbox::{
     EMBEDDED_SANDBOX_WASM, HAS_EMBEDDED_SANDBOX_WASM, RunJsResult, SANDBOX_WASM_ENV, SandboxError,
-    SandboxErrorKind, WasmSandbox, resolve_sandbox_wasm,
+    SandboxErrorKind, WasmSandbox, resolve_sandbox_wasm, resolve_sandbox_wasm_with_env,
 };
 pub use task::{TaskRequest, TaskResponse, TaskRunner};

@@ -83,7 +83,10 @@ fn system_readonly_amboss_toml_and_git_dir_and_file() {
 
     // Reading is allowed on readonly paths.
     assert_eq!(g.read_text("amboss.toml").unwrap(), "model = 'x'\n");
-    assert_eq!(g.read_text("/workspace/amboss.toml").unwrap(), "model = 'x'\n");
+    assert_eq!(
+        g.read_text("/workspace/amboss.toml").unwrap(),
+        "model = 'x'\n"
+    );
     assert_eq!(g.read_text(".git/config").unwrap(), "[core]\n");
 
     // Case-insensitive variants are also blocked for write/remove/rename/edit.
@@ -171,18 +174,28 @@ fn unicode_nfc_nfd_and_case_insensitive_policy_matching() {
     })
     .unwrap();
 
-    assert_eq!(g.read_text(nfd_name).unwrap_err().kind, ErrorKind::GuardDenied);
+    assert_eq!(
+        g.read_text(nfd_name).unwrap_err().kind,
+        ErrorKind::GuardDenied
+    );
     assert_eq!(g.stat(nfd_name).unwrap_err().kind, ErrorKind::GuardDenied);
-    assert_eq!(g.read_text(".ENV").unwrap_err().kind, ErrorKind::GuardDenied);
+    assert_eq!(
+        g.read_text(".ENV").unwrap_err().kind,
+        ErrorKind::GuardDenied
+    );
     assert_eq!(g.stat(".env").unwrap_err().kind, ErrorKind::GuardDenied);
 
     // Readonly NFD/NFC match:
     assert_eq!(
-        g.write_text("r\u{00e9}sum\u{00e9}.md", "x").unwrap_err().kind,
+        g.write_text("r\u{00e9}sum\u{00e9}.md", "x")
+            .unwrap_err()
+            .kind,
         ErrorKind::GuardDenied
     );
     assert_eq!(
-        g.write_text("R\u{00c9}SUM\u{00c9}.MD", "x").unwrap_err().kind,
+        g.write_text("R\u{00c9}SUM\u{00c9}.MD", "x")
+            .unwrap_err()
+            .kind,
         ErrorKind::GuardDenied
     );
 }
@@ -270,7 +283,11 @@ fn denied_paths_no_existence_leak_and_filtered_from_listings() {
 
     // Error messages must never leak host path.
     let miss_err = g.read_text("missing.txt").unwrap_err();
-    assert!(!miss_err.message.contains(&ws.to_string_lossy().into_owned()));
+    assert!(
+        !miss_err
+            .message
+            .contains(&ws.to_string_lossy().into_owned())
+    );
 
     // list_dir excludes denied paths, includes non-denied hidden files, sorted by name.
     let entries = g.list_dir(None).unwrap();
@@ -458,18 +475,12 @@ fn mkdir_remove_rename_constraints() {
     g.write_text("a/f2.txt", "two").unwrap();
 
     // remove constraints.
-    assert_eq!(
-        g.remove("", true).unwrap_err().kind,
-        ErrorKind::GuardDenied
-    );
+    assert_eq!(g.remove("", true).unwrap_err().kind, ErrorKind::GuardDenied);
     assert!(g.remove("does-not-exist", false).is_err());
     assert!(g.remove("a", false).is_err()); // non-empty dir
 
     // rename constraints.
-    assert_eq!(
-        g.rename("", "x").unwrap_err().kind,
-        ErrorKind::GuardDenied
-    );
+    assert_eq!(g.rename("", "x").unwrap_err().kind, ErrorKind::GuardDenied);
     assert!(g.rename("a", "a/b/into_self").is_err());
     assert!(g.rename("a/f1.txt", "a/b").is_err()); // file onto dir
     assert!(g.rename("a/b", "a/f1.txt").is_err()); // dir onto file
@@ -629,7 +640,10 @@ fn atomic_edit_edge_cases_and_permissions() {
     let g = init_default(&ws);
 
     // Empty replacements rejected.
-    assert_eq!(g.edit("code.txt", &[]).unwrap_err().kind, ErrorKind::InvalidInput);
+    assert_eq!(
+        g.edit("code.txt", &[]).unwrap_err().kind,
+        ErrorKind::InvalidInput
+    );
     // Empty old_text rejected with index.
     let err = g
         .edit(
@@ -714,4 +728,338 @@ fn atomic_edit_edge_cases_and_permissions() {
     let entries = g.list_dir(None).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name, "code.txt");
+}
+
+#[test]
+fn glob_matcher_and_gitignore_stack_edge_cases() {
+    use amboss_guard_fs::glob_match::{GitignoreStack, GlobMatcher};
+
+    // Invalid patterns rejected.
+    assert_eq!(
+        GlobMatcher::compile("").unwrap_err().kind,
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        GlobMatcher::compile("./").unwrap_err().kind,
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        GlobMatcher::compile("[unclosed").unwrap_err().kind,
+        ErrorKind::InvalidInput
+    );
+
+    // `**/` matches zero, one, and multiple intermediate directories.
+    let deep = GlobMatcher::compile("src/**/*.rs").unwrap();
+    assert!(deep.matches("src/main.rs"));
+    assert!(deep.matches("src/a/main.rs"));
+    assert!(deep.matches("src/a/b/c/main.rs"));
+    assert!(!deep.matches("other/main.rs"));
+
+    // Character classes: negation `[!a-z]`, `[^0-9]`, leading `]` in `[]a]`, and escapes.
+    let neg = GlobMatcher::compile("[!a-z].txt").unwrap();
+    assert!(neg.matches("1.txt"));
+    assert!(!neg.matches("a.txt"));
+
+    let caret_neg = GlobMatcher::compile("[^0-9]?.log").unwrap();
+    assert!(caret_neg.matches("ax.log"));
+    assert!(!caret_neg.matches("5x.log"));
+
+    let leading_bracket = GlobMatcher::compile("[]a].txt").unwrap();
+    assert!(leading_bracket.matches("].txt"));
+    assert!(leading_bracket.matches("a.txt"));
+    assert!(!leading_bracket.matches("b.txt"));
+
+    let escaped = GlobMatcher::compile(r"a\*b\?\[c\].txt").unwrap();
+    assert!(escaped.matches("a*b?[c].txt"));
+    assert!(!escaped.matches("axbyc.txt"));
+
+    // GitignoreStack: nested negation, checkpoint/restore, escaped trailing space, anchored rules.
+    let mut stack = GitignoreStack::new();
+    stack.push_file(
+        "",
+        "# comment\n*.tmp\n/root_only.txt\ntrailing\\ \nsub/ignored/\n",
+    );
+    assert!(stack.is_ignored("foo.tmp", false));
+    assert!(stack.is_ignored("a/b/foo.tmp", false));
+    assert!(stack.is_ignored("root_only.txt", false));
+    assert!(!stack.is_ignored("nested/root_only.txt", false));
+    assert!(stack.is_ignored("trailing ", false));
+    assert!(stack.is_ignored("sub/ignored", true));
+    assert!(!stack.is_ignored("sub/ignored", false));
+
+    let ckpt = stack.checkpoint();
+    stack.push_file("sub", "!keep.tmp\nlocal.dat\n");
+    assert!(!stack.is_ignored("sub/keep.tmp", false));
+    assert!(stack.is_ignored("sub/local.dat", false));
+    assert!(!stack.is_ignored("other/local.dat", false));
+
+    stack.restore(ckpt);
+    assert!(stack.is_ignored("sub/keep.tmp", false));
+    assert!(!stack.is_ignored("sub/local.dat", false));
+}
+
+#[test]
+fn policy_compile_rejects_invalid_paths_and_denied_overrides_readonly() {
+    use amboss_guard_fs::policy::{CompiledPolicy, normalize_path};
+
+    for bad in [
+        "",
+        ".",
+        "/",
+        "/workspace",
+        "/workspace/",
+        "..",
+        "a/../b",
+        "a\0b",
+    ] {
+        let res = CompiledPolicy::compile(&FsPolicy {
+            denied_paths: vec![bad.to_owned()],
+            ..Default::default()
+        });
+        assert!(
+            res.is_err(),
+            "expected compile error for denied_path={bad:?}"
+        );
+
+        let res_ro = CompiledPolicy::compile(&FsPolicy {
+            readonly_paths: vec![bad.to_owned()],
+            ..Default::default()
+        });
+        assert!(
+            res_ro.is_err(),
+            "expected compile error for readonly_path={bad:?}"
+        );
+    }
+
+    // When a path is both readonly and denied, denied must win with sanitized "access denied".
+    let policy = CompiledPolicy::compile(&FsPolicy {
+        readonly_paths: vec!["dual.txt".into(), "amboss.toml".into()],
+        denied_paths: vec!["dual.txt".into()],
+        ..Default::default()
+    })
+    .unwrap();
+
+    let dual = normalize_path("dual.txt").unwrap();
+    let read_err = policy.check_read(&dual).unwrap_err();
+    let write_err = policy.check_write(&dual).unwrap_err();
+    let rem_err = policy.check_remove_or_rename(&dual, "remove").unwrap_err();
+    assert_eq!(read_err.kind, ErrorKind::GuardDenied);
+    assert_eq!(read_err.message, "access denied");
+    assert_eq!(write_err.kind, ErrorKind::GuardDenied);
+    assert_eq!(write_err.message, "access denied");
+    assert_eq!(rem_err.kind, ErrorKind::GuardDenied);
+    assert_eq!(rem_err.message, "access denied");
+}
+
+#[test]
+fn file_op_boundaries_read_lines_crlf_multibyte_edit_and_temp_cleanup() {
+    let td = TestDir::new("op-boundaries");
+    let ws = td.ws();
+    fs::write(ws.join("crlf.txt"), "one\r\ntwo\r\nthree").unwrap();
+    fs::write(ws.join("mb.txt"), "あああ").unwrap();
+
+    let mut g = GuardFs::new(ws.clone());
+    g.init(&FsPolicy {
+        max_file_bytes: 16,
+        ..Default::default()
+    })
+    .unwrap();
+
+    // Exact max_file_bytes (16 bytes) succeeds; 17 bytes fails.
+    g.write_text("exact.txt", "0123456789abcdef").unwrap();
+    assert_eq!(g.read_text("exact.txt").unwrap(), "0123456789abcdef");
+    assert_eq!(
+        g.write_text("over.txt", "0123456789abcdefX")
+            .unwrap_err()
+            .kind,
+        ErrorKind::InvalidInput
+    );
+
+    // read_lines with CRLF and missing trailing newline.
+    assert_eq!(g.read_lines("crlf.txt", 1, 2).unwrap(), "one\r\ntwo\r\n");
+    assert_eq!(g.read_lines("crlf.txt", 3, 3).unwrap(), "three");
+
+    // Overlapping multibyte self-match ("ああ" in "あああ") must be detected as 2 matches.
+    let err = g
+        .edit(
+            "mb.txt",
+            &[EditReplacement {
+                old_text: "ああ".into(),
+                new_text: "い".into(),
+            }],
+        )
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert!(err.message.contains("matched 2"), "msg={}", err.message);
+
+    // Edit expanding content past max_file_bytes must fail without modifying file or leaving temps.
+    let err = g
+        .edit(
+            "mb.txt",
+            &[EditReplacement {
+                old_text: "あああ".into(),
+                new_text: "0123456789abcdefX".into(),
+            }],
+        )
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert_eq!(g.read_text("mb.txt").unwrap(), "あああ");
+
+    // Failed write to non-regular target leaves no `.amboss-tmp-*` files behind.
+    g.mkdir("a_dir", false).unwrap();
+    assert_eq!(
+        g.write_text("a_dir", "nope").unwrap_err().kind,
+        ErrorKind::InvalidInput
+    );
+
+    // Rename onto self succeeds as a regular-file rename and keeps contents intact.
+    g.rename("exact.txt", "exact.txt").unwrap();
+    assert_eq!(g.read_text("exact.txt").unwrap(), "0123456789abcdef");
+
+    let entries = g.list_dir(None).unwrap();
+    assert!(
+        entries.iter().all(|e| !e.name.starts_with(".amboss-tmp-")),
+        "unexpected temp file left behind: {entries:?}"
+    );
+}
+
+mod prop_tests {
+    use amboss_guard_fs::fs_impl::apply_atomic_replacements;
+    use amboss_guard_fs::glob_match::GlobMatcher;
+    use amboss_guard_fs::policy::{CompiledPolicy, normalize_path};
+    use amboss_guard_fs::types::{EditReplacement, ErrorKind, FsPolicy};
+    use proptest::prelude::*;
+
+    fn safe_segment() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9_\\-]{1,10}".prop_filter("not dot", |s| s != "." && s != "..")
+    }
+
+    proptest! {
+        #[test]
+        fn prop_normalize_path_rejects_nul_traversal_and_outside_absolute(
+            prefix in "[a-zA-Z0-9_/]{0,12}",
+            suffix in "[a-zA-Z0-9_/]{0,12}",
+        ) {
+            let with_nul = format!("{prefix}\0{suffix}");
+            prop_assert_eq!(normalize_path(&with_nul).unwrap_err().kind, ErrorKind::GuardDenied);
+
+            let with_dotdot = format!("{prefix}/../{suffix}");
+            prop_assert_eq!(normalize_path(&with_dotdot).unwrap_err().kind, ErrorKind::GuardDenied);
+
+            let outside_abs = format!("/notworkspace/{suffix}");
+            prop_assert_eq!(normalize_path(&outside_abs).unwrap_err().kind, ErrorKind::GuardDenied);
+        }
+
+        #[test]
+        fn prop_compiled_policy_invariants(
+            parent in safe_segment(),
+            child in safe_segment(),
+            extra in prop::collection::vec(safe_segment(), 0..4),
+        ) {
+            let protected = format!("{parent}/{child}");
+            let mut denied_paths = vec![protected.clone()];
+            let mut readonly_paths = vec![protected.clone()];
+            for seg in &extra {
+                readonly_paths.push(seg.clone());
+            }
+            let policy = CompiledPolicy::compile(&FsPolicy {
+                readonly_paths,
+                denied_paths: std::mem::take(&mut denied_paths),
+                ..Default::default()
+            }).unwrap();
+
+            // System readonly entries are always protected regardless of case.
+            for sys in ["amboss.toml", "AMBOSS.TOML", ".git", ".GIT", ".git/config"] {
+                let rel = normalize_path(sys).unwrap();
+                prop_assert!(policy.is_readonly(&rel));
+                prop_assert_eq!(policy.check_write(&rel).unwrap_err().kind, ErrorKind::GuardDenied);
+                prop_assert_eq!(policy.check_remove_or_rename(&rel, "remove").unwrap_err().kind, ErrorKind::GuardDenied);
+            }
+
+            // Denied always takes precedence over readonly with uniform error message.
+            let target_rel = normalize_path(&protected).unwrap();
+            let err_r = policy.check_read(&target_rel).unwrap_err();
+            let err_w = policy.check_write(&target_rel).unwrap_err();
+            prop_assert_eq!(err_r.kind, ErrorKind::GuardDenied);
+            prop_assert_eq!(err_r.message, "access denied");
+            prop_assert_eq!(err_w.kind, ErrorKind::GuardDenied);
+            prop_assert_eq!(err_w.message, "access denied");
+
+            // Parent directory containing a protected descendant cannot be removed or renamed.
+            let parent_rel = normalize_path(&parent).unwrap();
+            prop_assert!(policy.has_protected_descendant(&parent_rel));
+            prop_assert_eq!(
+                policy.check_remove_or_rename(&parent_rel, "remove").unwrap_err().kind,
+                ErrorKind::GuardDenied
+            );
+        }
+
+        #[test]
+        fn prop_apply_atomic_replacements_never_panics_and_preserves_semantics(
+            original in ".{0,80}",
+            reps in prop::collection::vec((".{0,16}", ".{0,16}"), 0..5),
+        ) {
+            let replacements: Vec<EditReplacement> = reps
+                .into_iter()
+                .map(|(old_text, new_text)| EditReplacement { old_text, new_text })
+                .collect();
+            let res = apply_atomic_replacements(&original, &replacements);
+            if let Ok(updated) = res {
+                prop_assert!(!replacements.is_empty());
+                let expected_len = replacements.iter().fold(original.len() as isize, |acc, r| {
+                    acc - (r.old_text.len() as isize) + (r.new_text.len() as isize)
+                });
+                prop_assert_eq!(updated.len() as isize, expected_len);
+                for r in &replacements {
+                    prop_assert!(!r.old_text.is_empty());
+                    prop_assert!(updated.contains(&r.new_text));
+                }
+            }
+        }
+
+        #[test]
+        fn prop_apply_atomic_replacements_multi_span_success(
+            parts in prop::collection::vec("[a-z0-9あいう]{1,12}", 2..=6),
+            new_vals in prop::collection::vec("[A-Z0-9😀]{0,12}", 1..=5),
+            reverse_order in any::<bool>(),
+        ) {
+            // Construct a document with guaranteed unique delimiter-tagged tokens.
+            let mut original = String::new();
+            let mut expected = String::new();
+            let mut replacements = Vec::new();
+            let replace_count = (parts.len() - 1).min(new_vals.len());
+
+            for (i, part) in parts.iter().enumerate() {
+                original.push_str(part);
+                expected.push_str(part);
+                if i < replace_count {
+                    let old_tok = format!("<<TOK_{i}>>");
+                    let new_tok = &new_vals[i];
+                    original.push_str(&old_tok);
+                    expected.push_str(new_tok);
+                    replacements.push(EditReplacement {
+                        old_text: old_tok,
+                        new_text: new_tok.clone(),
+                    });
+                }
+            }
+            if reverse_order {
+                replacements.reverse();
+            }
+
+            let updated = apply_atomic_replacements(&original, &replacements)
+                .expect("disjoint unique replacements must succeed");
+            prop_assert_eq!(updated, expected);
+        }
+
+        #[test]
+        fn prop_glob_matcher_never_panics(
+            pat in "[a-zA-Z0-9/*?\\[\\]!^\\\\.-]{0,24}",
+            text in "[a-zA-Z0-9/.-]{0,32}",
+        ) {
+            if let Ok(matcher) = GlobMatcher::compile(&pat) {
+                let _ = matcher.matches(&text);
+            }
+        }
+    }
 }
