@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = [
+    "xtask",
+    "crates/amboss-core",
+    "crates/amboss-cli",
+]
+exclude = [
+    "crates/amboss-guard",
+    "crates/amboss-js-guest",
+    "crates/amboss-guard-fs",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+clap = { version = "4", features = ["derive", "env"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util"] }
+toml = "0.8"
+wasmtime = "52.0.1"
+wasmtime-wasi = "52.0.1"
+wit-bindgen = "0.64.1"

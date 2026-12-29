@@ -1,0 +1,15 @@
+[package]
+name = "amboss-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "amboss"
+path = "src/main.rs"
+
+[dependencies]
+amboss-core = { path = "../amboss-core" }
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true

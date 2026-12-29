@@ -1,0 +1,162 @@
+package amboss:sandbox@0.1.0;
+
+interface types {
+    enum error-kind {
+        script-too-large,
+        syntax-error,
+        runtime-error,
+        guard-denied,
+        timeout,
+        memory-limit,
+        invalid-input,
+        internal-error,
+    }
+
+    record sandbox-error {
+        kind: error-kind,
+        message: string,
+    }
+
+    record fs-policy {
+        readonly-paths: list<string>,
+        denied-paths: list<string>,
+        respect-gitignore: bool,
+        max-file-bytes: u64,
+    }
+
+    record run-policy {
+        max-script-bytes: u64,
+        max-output-bytes: u64,
+        max-memory-bytes: u64,
+        fs: fs-policy,
+    }
+
+    record run-result {
+        ok: bool,
+        result-json: option<string>,
+        error: option<sandbox-error>,
+        stdout: string,
+        stderr: string,
+        truncated: bool,
+    }
+
+    record eval-result {
+        ok: bool,
+        result-json: option<string>,
+        error: option<sandbox-error>,
+        stdout: string,
+        stderr: string,
+        truncated: bool,
+    }
+
+    enum dir-entry-kind {
+        file,
+        directory,
+        symlink,
+        other,
+    }
+
+    record dir-entry {
+        name: string,
+        path: string,
+        kind: dir-entry-kind,
+    }
+
+    record file-stat {
+        exists: bool,
+        kind: option<dir-entry-kind>,
+        size: u64,
+    }
+
+    record find-options {
+        path: option<string>,
+        glob: option<string>,
+        max-depth: option<u32>,
+        kind: option<dir-entry-kind>,
+        max-results: option<u32>,
+    }
+
+    record grep-options {
+        pattern: string,
+        path: option<string>,
+        glob: option<string>,
+        ignore-case: option<bool>,
+        context: option<u32>,
+        max-matches: option<u32>,
+    }
+
+    record grep-match {
+        path: string,
+        line: u32,
+        text: string,
+        before: list<string>,
+        after: list<string>,
+    }
+
+    record edit-replacement {
+        old-text: string,
+        new-text: string,
+    }
+}
+
+interface fs-admin {
+    use types.{fs-policy, sandbox-error};
+
+    /// Initialize guard-fs policy. May only be called once per component instance.
+    init: func(policy: fs-policy) -> result<_, sandbox-error>;
+}
+
+interface workspace {
+    use types.{
+        sandbox-error,
+        dir-entry,
+        file-stat,
+        find-options,
+        grep-options,
+        grep-match,
+        edit-replacement,
+    };
+
+    read-text: func(path: string) -> result<string, sandbox-error>;
+    write-text: func(path: string, content: string) -> result<_, sandbox-error>;
+    list-dir: func(path: option<string>) -> result<list<dir-entry>, sandbox-error>;
+    stat: func(path: string) -> result<file-stat, sandbox-error>;
+    mkdir: func(path: string, recursive: bool) -> result<_, sandbox-error>;
+    remove: func(path: string, recursive: bool) -> result<_, sandbox-error>;
+    rename: func(from-path: string, to-path: string) -> result<_, sandbox-error>;
+
+    find: func(options: find-options) -> result<list<string>, sandbox-error>;
+    grep: func(options: grep-options) -> result<list<grep-match>, sandbox-error>;
+    read-lines: func(path: string, start-line: u32, end-line: u32) -> result<string, sandbox-error>;
+    edit: func(path: string, replacements: list<edit-replacement>) -> result<_, sandbox-error>;
+}
+
+interface js-engine {
+    use types.{eval-result};
+
+    /// Evaluate ES2023 code as an async function body, driving microtasks to completion.
+    eval: func(code: string) -> eval-result;
+}
+
+interface guard {
+    use types.{run-policy, run-result};
+
+    /// Validate input, initialize guard-fs policy, evaluate JS, and truncate outputs.
+    run: func(code: string, policy: run-policy) -> run-result;
+}
+
+world guard-fs-world {
+    export fs-admin;
+    export workspace;
+}
+
+world js-guest-world {
+    import workspace;
+    export js-engine;
+}
+
+world guard-world {
+    import fs-admin;
+    import js-engine;
+    export guard;
+}
