@@ -117,32 +117,32 @@ interface workspace {
         edit-replacement,
     };
 
-    read-text: func(path: string) -> result<string, sandbox-error>;
-    write-text: func(path: string, content: string) -> result<_, sandbox-error>;
-    list-dir: func(path: option<string>) -> result<list<dir-entry>, sandbox-error>;
-    stat: func(path: string) -> result<file-stat, sandbox-error>;
-    mkdir: func(path: string, recursive: bool) -> result<_, sandbox-error>;
-    remove: func(path: string, recursive: bool) -> result<_, sandbox-error>;
-    rename: func(from-path: string, to-path: string) -> result<_, sandbox-error>;
+    read-text: async func(path: string) -> result<string, sandbox-error>;
+    write-text: async func(path: string, content: string) -> result<_, sandbox-error>;
+    list-dir: async func(path: option<string>) -> result<list<dir-entry>, sandbox-error>;
+    stat: async func(path: string) -> result<file-stat, sandbox-error>;
+    mkdir: async func(path: string, recursive: bool) -> result<_, sandbox-error>;
+    remove: async func(path: string, recursive: bool) -> result<_, sandbox-error>;
+    rename: async func(from-path: string, to-path: string) -> result<_, sandbox-error>;
 
-    find: func(options: find-options) -> result<list<string>, sandbox-error>;
-    grep: func(options: grep-options) -> result<list<grep-match>, sandbox-error>;
-    read-lines: func(path: string, start-line: u32, end-line: u32) -> result<string, sandbox-error>;
-    edit: func(path: string, replacements: list<edit-replacement>) -> result<_, sandbox-error>;
+    find: async func(options: find-options) -> result<list<string>, sandbox-error>;
+    grep: async func(options: grep-options) -> result<list<grep-match>, sandbox-error>;
+    read-lines: async func(path: string, start-line: u32, end-line: u32) -> result<string, sandbox-error>;
+    edit: async func(path: string, replacements: list<edit-replacement>) -> result<_, sandbox-error>;
 }
 
 interface js-engine {
     use types.{eval-result};
 
     /// Evaluate ES2023 code as an async function body, driving microtasks to completion.
-    eval: func(code: string) -> eval-result;
+    eval: async func(code: string) -> eval-result;
 }
 
 interface guard {
     use types.{run-policy, run-result};
 
     /// Validate input, initialize guard-fs policy, evaluate JS, and truncate outputs.
-    run: func(code: string, policy: run-policy) -> run-result;
+    run: async func(code: string, policy: run-policy) -> run-result;
 }
 
 world guard-fs-world {

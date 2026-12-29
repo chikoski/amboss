@@ -28,4 +28,3 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "ti
 toml = "0.8"
 wasmtime = "52.0.1"
 wasmtime-wasi = "52.0.1"
-wit-bindgen = "0.64.1"

@@ -1,29 +1,52 @@
-// WAC composition skeleton for the 3-layer amboss JS sandbox.
+// WAC composition for the 3-layer amboss JS sandbox.
 //
 // Layer 1 (guard):     entry validation, policy forwarding, output truncation
-// Layer 2 (js-guest):  QuickJS-NG ES2023 runtime (no host WASI fs/net/env imports)
+// Layer 2 (js-guest):  QuickJS-NG ES2023 runtime (isolated from host WASI fs/env/stdio/exit)
 // Layer 3 (guard-fs):  2-axis path access control over host wasi:filesystem (/workspace only)
 //
-// Compile with `wac compose` via `cargo xtask build-wasm` once all three
-// wasm32-wasip3 component artifacts (and any minimal WASI stubs for js-guest)
-// are built under target/wasm/.
+// Compile with `wac compose` via `cargo xtask build-wasm` to produce
+// `target/wasm/amboss_sandbox.wasm`.
 package amboss:composed@0.1.0;
+
+// Deny-all WASI 0.3 stub used strictly for js-guest so host filesystem, environment,
+// stdio, terminal, and exit interfaces are structurally unreachable from QuickJS-NG.
+let js-wasi-stub = new amboss:js-wasi-stub {
+    ...
+};
 
 // guard-fs receives host wasi:filesystem imports (preopened /workspace only).
 let guard-fs = new amboss:guard-fs {
     ...
 };
 
-// js-guest intentionally does NOT receive host wasi:filesystem, network, or env imports.
-// Only the guarded workspace interface from guard-fs is wired in.
+// js-guest receives workspace ONLY from guard-fs, and all wasi:cli/* and
+// wasi:filesystem/* interfaces from the deny-all js-wasi-stub.
+// Trailing `...` supplies only the remaining non-capability imports
+// (amboss:sandbox/types, wasi:clocks/*, and wasi:random/random).
+// (Note: explicit top-level `import` for wasi:clocks/wasi:random hangs in wac-cli 0.12.1.)
 let js-guest = new amboss:js-guest {
     "amboss:sandbox/workspace@0.1.0": guard-fs["amboss:sandbox/workspace@0.1.0"],
+    "wasi:cli/environment@0.3.0": js-wasi-stub["wasi:cli/environment@0.3.0"],
+    "wasi:cli/exit@0.3.0": js-wasi-stub["wasi:cli/exit@0.3.0"],
+    "wasi:cli/types@0.3.0": js-wasi-stub["wasi:cli/types@0.3.0"],
+    "wasi:cli/stdin@0.3.0": js-wasi-stub["wasi:cli/stdin@0.3.0"],
+    "wasi:cli/stdout@0.3.0": js-wasi-stub["wasi:cli/stdout@0.3.0"],
+    "wasi:cli/stderr@0.3.0": js-wasi-stub["wasi:cli/stderr@0.3.0"],
+    "wasi:cli/terminal-input@0.3.0": js-wasi-stub["wasi:cli/terminal-input@0.3.0"],
+    "wasi:cli/terminal-output@0.3.0": js-wasi-stub["wasi:cli/terminal-output@0.3.0"],
+    "wasi:cli/terminal-stdin@0.3.0": js-wasi-stub["wasi:cli/terminal-stdin@0.3.0"],
+    "wasi:cli/terminal-stdout@0.3.0": js-wasi-stub["wasi:cli/terminal-stdout@0.3.0"],
+    "wasi:cli/terminal-stderr@0.3.0": js-wasi-stub["wasi:cli/terminal-stderr@0.3.0"],
+    "wasi:filesystem/types@0.3.0": js-wasi-stub["wasi:filesystem/types@0.3.0"],
+    "wasi:filesystem/preopens@0.3.0": js-wasi-stub["wasi:filesystem/preopens@0.3.0"],
+    ...
 };
 
 // guard initializes guard-fs once and delegates execution to js-guest.
 let guard = new amboss:guard {
     "amboss:sandbox/fs-admin@0.1.0": guard-fs["amboss:sandbox/fs-admin@0.1.0"],
     "amboss:sandbox/js-engine@0.1.0": js-guest["amboss:sandbox/js-engine@0.1.0"],
+    ...
 };
 
 export guard["amboss:sandbox/guard@0.1.0"];

@@ -1,0 +1,17 @@
+package amboss:js-wasi-stub@0.1.0;
+
+world stub {
+    export wasi:cli/environment@0.3.0;
+    export wasi:cli/exit@0.3.0;
+    export wasi:cli/types@0.3.0;
+    export wasi:cli/stdin@0.3.0;
+    export wasi:cli/stdout@0.3.0;
+    export wasi:cli/stderr@0.3.0;
+    export wasi:cli/terminal-input@0.3.0;
+    export wasi:cli/terminal-output@0.3.0;
+    export wasi:cli/terminal-stdin@0.3.0;
+    export wasi:cli/terminal-stdout@0.3.0;
+    export wasi:cli/terminal-stderr@0.3.0;
+    export wasi:filesystem/types@0.3.0;
+    export wasi:filesystem/preopens@0.3.0;
+}
