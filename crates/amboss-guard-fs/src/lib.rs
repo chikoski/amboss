@@ -21,9 +21,9 @@ mod component {
         generate_all,
     });
 
+    use amboss::sandbox::types as wit;
     use exports::amboss::sandbox::fs_admin::Guest as FsAdminGuest;
     use exports::amboss::sandbox::workspace::Guest as WorkspaceGuest;
-    use amboss::sandbox::types as wit;
 
     static GUARD_FS: OnceLock<Mutex<GuardFs>> = OnceLock::new();
 

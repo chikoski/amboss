@@ -123,9 +123,7 @@ impl GuardFs {
                     child_rel.as_rel_str()
                 )));
             }
-            let ft = entry
-                .file_type()
-                .map_err(|e| sanitize_io_error(e, op))?;
+            let ft = entry.file_type().map_err(|e| sanitize_io_error(e, op))?;
             // Do not descend into symlinks.
             if ft.is_dir() {
                 self.ensure_subtree_unprotected(policy, &child_rel, op)?;
@@ -146,7 +144,8 @@ impl GuardFs {
         preserve_perms: Option<fs::Permissions>,
     ) -> Result<(), SandboxError> {
         let parent_host = self.host_path(parent_rel);
-        let (mut tmp_file, tmp_host) = self.create_unique_temp_file(policy, parent_rel, &parent_host)?;
+        let (mut tmp_file, tmp_host) =
+            self.create_unique_temp_file(policy, parent_rel, &parent_host)?;
 
         let write_res = (|| -> Result<(), SandboxError> {
             tmp_file
@@ -185,7 +184,10 @@ impl GuardFs {
     ) -> Result<(File, PathBuf), SandboxError> {
         for _ in 0..1024 {
             let seq = self.tmp_counter.fetch_add(1, Ordering::Relaxed);
-            let tmp_name = format!(".amboss-tmp-{seq}-{:x}", seq.wrapping_mul(0x9e3779b97f4a7c15));
+            let tmp_name = format!(
+                ".amboss-tmp-{seq}-{:x}",
+                seq.wrapping_mul(0x9e3779b97f4a7c15)
+            );
             let tmp_rel = parent_rel.join_segment(&tmp_name);
             if policy.is_denied(&tmp_rel) || policy.is_readonly(&tmp_rel) {
                 continue;
@@ -214,13 +216,17 @@ impl GuardFs {
         self.ensure_no_symlink_path(&rel)?;
 
         if rel.is_root() {
-            return Err(SandboxError::invalid_input("cannot read workspace root as a file"));
+            return Err(SandboxError::invalid_input(
+                "cannot read workspace root as a file",
+            ));
         }
 
         let host = self.host_path(&rel);
         let meta = fs::symlink_metadata(&host).map_err(|e| sanitize_io_error(e, "read"))?;
         if meta.file_type().is_symlink() {
-            return Err(SandboxError::guard_denied("following symlinks is not allowed"));
+            return Err(SandboxError::guard_denied(
+                "following symlinks is not allowed",
+            ));
         }
         if !meta.file_type().is_file() {
             return Err(SandboxError::invalid_input("path is not a regular file"));
@@ -246,8 +252,7 @@ impl GuardFs {
             )));
         }
 
-        String::from_utf8(buf)
-            .map_err(|_| SandboxError::invalid_input("file is not valid UTF-8"))
+        String::from_utf8(buf).map_err(|_| SandboxError::invalid_input("file is not valid UTF-8"))
     }
 
     /// 2. `write-text`: UTF-8, enforce `max_file_bytes`, parent must exist, atomic write + rename.
@@ -278,10 +283,14 @@ impl GuardFs {
         let parent_meta = fs::symlink_metadata(&parent_host)
             .map_err(|_| SandboxError::invalid_input("parent directory does not exist"))?;
         if parent_meta.file_type().is_symlink() {
-            return Err(SandboxError::guard_denied("following symlinks is not allowed"));
+            return Err(SandboxError::guard_denied(
+                "following symlinks is not allowed",
+            ));
         }
         if !parent_meta.file_type().is_dir() {
-            return Err(SandboxError::invalid_input("parent path is not a directory"));
+            return Err(SandboxError::invalid_input(
+                "parent path is not a directory",
+            ));
         }
 
         let target_host = self.host_path(&rel);
@@ -303,7 +312,13 @@ impl GuardFs {
             Err(e) => return Err(sanitize_io_error(e, "write")),
         };
 
-        self.atomic_write(policy, &parent_rel, &target_host, content.as_bytes(), preserve_perms)
+        self.atomic_write(
+            policy,
+            &parent_rel,
+            &target_host,
+            content.as_bytes(),
+            preserve_perms,
+        )
     }
 
     /// 3. `list-dir`: sorted lexicographically by name, includes hidden files except `denied_paths`.
@@ -316,7 +331,9 @@ impl GuardFs {
         let host = self.host_path(&rel);
         let meta = fs::symlink_metadata(&host).map_err(|e| sanitize_io_error(e, "list"))?;
         if meta.file_type().is_symlink() {
-            return Err(SandboxError::guard_denied("following symlinks is not allowed"));
+            return Err(SandboxError::guard_denied(
+                "following symlinks is not allowed",
+            ));
         }
         if !meta.file_type().is_dir() {
             return Err(SandboxError::invalid_input("path is not a directory"));
@@ -331,7 +348,9 @@ impl GuardFs {
             if policy.is_denied(&child_rel) {
                 continue;
             }
-            let ft = entry.file_type().map_err(|e| sanitize_io_error(e, "list"))?;
+            let ft = entry
+                .file_type()
+                .map_err(|e| sanitize_io_error(e, "list"))?;
             let kind = file_type_to_kind(ft);
             entries.push(DirEntry {
                 name,
@@ -487,9 +506,12 @@ impl GuardFs {
         self.ensure_no_symlink_ancestors(&to_rel)?;
 
         let from_host = self.host_path(&from_rel);
-        let from_meta = fs::symlink_metadata(&from_host).map_err(|e| sanitize_io_error(e, "rename"))?;
+        let from_meta =
+            fs::symlink_metadata(&from_host).map_err(|e| sanitize_io_error(e, "rename"))?;
         if from_meta.file_type().is_symlink() {
-            return Err(SandboxError::guard_denied("following symlinks is not allowed"));
+            return Err(SandboxError::guard_denied(
+                "following symlinks is not allowed",
+            ));
         }
         let from_is_dir = from_meta.file_type().is_dir();
         let from_is_file = from_meta.file_type().is_file();
@@ -505,10 +527,13 @@ impl GuardFs {
             canon: to_rel.canon[..to_rel.canon.len() - 1].to_vec(),
         };
         let to_parent_host = self.host_path(&to_parent_rel);
-        let to_parent_meta = fs::symlink_metadata(&to_parent_host)
-            .map_err(|_| SandboxError::invalid_input("destination parent directory does not exist"))?;
+        let to_parent_meta = fs::symlink_metadata(&to_parent_host).map_err(|_| {
+            SandboxError::invalid_input("destination parent directory does not exist")
+        })?;
         if to_parent_meta.file_type().is_symlink() {
-            return Err(SandboxError::guard_denied("following symlinks is not allowed"));
+            return Err(SandboxError::guard_denied(
+                "following symlinks is not allowed",
+            ));
         }
         if !to_parent_meta.file_type().is_dir() {
             return Err(SandboxError::invalid_input(
@@ -554,12 +579,17 @@ impl GuardFs {
         self.ensure_no_symlink_path(&start_rel)?;
 
         let start_host = self.host_path(&start_rel);
-        let start_meta = fs::symlink_metadata(&start_host).map_err(|e| sanitize_io_error(e, "find"))?;
+        let start_meta =
+            fs::symlink_metadata(&start_host).map_err(|e| sanitize_io_error(e, "find"))?;
         if start_meta.file_type().is_symlink() {
-            return Err(SandboxError::guard_denied("following symlinks is not allowed"));
+            return Err(SandboxError::guard_denied(
+                "following symlinks is not allowed",
+            ));
         }
         if !start_meta.file_type().is_dir() {
-            return Err(SandboxError::invalid_input("search path is not a directory"));
+            return Err(SandboxError::invalid_input(
+                "search path is not a directory",
+            ));
         }
 
         let glob = match &options.glob {
@@ -677,7 +707,7 @@ impl GuardFs {
                 }
             }
 
-            if is_dir && max_depth.map_or(true, |md| depth < md) {
+            if is_dir && max_depth.is_none_or(|md| depth < md) {
                 self.find_walk(
                     policy,
                     search_root,
@@ -710,9 +740,12 @@ impl GuardFs {
         self.ensure_no_symlink_path(&start_rel)?;
 
         let start_host = self.host_path(&start_rel);
-        let start_meta = fs::symlink_metadata(&start_host).map_err(|e| sanitize_io_error(e, "grep"))?;
+        let start_meta =
+            fs::symlink_metadata(&start_host).map_err(|e| sanitize_io_error(e, "grep"))?;
         if start_meta.file_type().is_symlink() {
-            return Err(SandboxError::guard_denied("following symlinks is not allowed"));
+            return Err(SandboxError::guard_denied(
+                "following symlinks is not allowed",
+            ));
         }
 
         let max_matches = options.max_matches.unwrap_or(DEFAULT_MAX_GREP_MATCHES) as usize;
@@ -886,7 +919,9 @@ impl GuardFs {
         let host = self.host_path(&rel);
         let meta = fs::symlink_metadata(&host).map_err(|e| sanitize_io_error(e, "read"))?;
         if meta.file_type().is_symlink() {
-            return Err(SandboxError::guard_denied("following symlinks is not allowed"));
+            return Err(SandboxError::guard_denied(
+                "following symlinks is not allowed",
+            ));
         }
         if !meta.file_type().is_file() {
             return Err(SandboxError::invalid_input("path is not a regular file"));
@@ -900,15 +935,13 @@ impl GuardFs {
 
         loop {
             line_buf.clear();
-            let bytes = reader
-                .read_line(&mut line_buf)
-                .map_err(|e| {
-                    if e.kind() == io::ErrorKind::InvalidData {
-                        SandboxError::invalid_input("file is not valid UTF-8")
-                    } else {
-                        sanitize_io_error(e, "read")
-                    }
-                })?;
+            let bytes = reader.read_line(&mut line_buf).map_err(|e| {
+                if e.kind() == io::ErrorKind::InvalidData {
+                    SandboxError::invalid_input("file is not valid UTF-8")
+                } else {
+                    sanitize_io_error(e, "read")
+                }
+            })?;
             if bytes == 0 {
                 break;
             }
@@ -960,7 +993,9 @@ impl GuardFs {
         let host = self.host_path(&rel);
         let meta = fs::symlink_metadata(&host).map_err(|e| sanitize_io_error(e, "edit"))?;
         if meta.file_type().is_symlink() {
-            return Err(SandboxError::guard_denied("following symlinks is not allowed"));
+            return Err(SandboxError::guard_denied(
+                "following symlinks is not allowed",
+            ));
         }
         if !meta.file_type().is_file() {
             return Err(SandboxError::invalid_input("path is not a regular file"));
@@ -1002,7 +1037,13 @@ impl GuardFs {
             segments: rel.segments[..rel.segments.len() - 1].to_vec(),
             canon: rel.canon[..rel.canon.len() - 1].to_vec(),
         };
-        self.atomic_write(policy, &parent_rel, &host, updated.as_bytes(), Some(orig_perms))
+        self.atomic_write(
+            policy,
+            &parent_rel,
+            &host,
+            updated.as_bytes(),
+            Some(orig_perms),
+        )
     }
 
     fn load_ancestor_gitignores(

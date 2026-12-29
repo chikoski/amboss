@@ -449,3 +449,67 @@ async fn exhausts_retries_on_persistent_429_and_500() {
     assert!(matches!(err, LlmError::ServerError { status: 502, .. }));
     assert_eq!(rec_500.lock().unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn invalid_sse_json_returns_decode_error_and_error_body_redacts_api_key() {
+    let (base_url, _) = spawn_mock_server(vec![
+        MockResponse::sse(vec!["{not-valid-json".to_owned()]),
+        MockResponse::error(
+            403,
+            "Forbidden",
+            r#"{"error":"invalid api key sk-leak-999"}"#,
+            vec![],
+        ),
+    ])
+    .await;
+
+    let client = GeminiClient::new("sk-leak-999", "gemini-2.5-pro")
+        .unwrap()
+        .with_base_url(base_url)
+        .with_retry_policy(fast_retry());
+
+    let decode_err = client
+        .generate(&simple_request(), &mut |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(decode_err, LlmError::Decode(_)));
+
+    let auth_err = client
+        .generate(&simple_request(), &mut |_| {})
+        .await
+        .unwrap_err();
+    match auth_err {
+        LlmError::ClientError { status, message } => {
+            assert_eq!(status, 403);
+            assert!(
+                !message.contains("sk-leak-999"),
+                "API key leaked: {message}"
+            );
+            assert!(message.contains("[REDACTED]"));
+        }
+        other => panic!("expected ClientError, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn truncated_sse_stream_without_trailing_newline_returns_decode_error_on_partial_json() {
+    let partial = b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"half".to_vec();
+    let (base_url, _) = spawn_mock_server(vec![MockResponse {
+        status: 200,
+        reason: "OK",
+        headers: vec![("content-type".to_owned(), "text/event-stream".to_owned())],
+        chunks: vec![partial],
+    }])
+    .await;
+
+    let client = GeminiClient::new("dummy-key", "gemini-2.5-pro")
+        .unwrap()
+        .with_base_url(base_url)
+        .with_retry_policy(fast_retry());
+
+    let err = client
+        .generate(&simple_request(), &mut |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LlmError::Decode(_)));
+}

@@ -651,3 +651,85 @@ struct GeminiPromptFeedback {
     #[serde(default)]
     block_reason: Option<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn sanitize_error_text_redacts_api_key_and_handles_empty_key() {
+        assert_eq!(
+            sanitize_error_text("failed with key=secret123 and secret123", "secret123"),
+            "failed with key=[REDACTED] and [REDACTED]"
+        );
+        assert_eq!(sanitize_error_text("plain error", ""), "plain error");
+    }
+
+    #[test]
+    fn sse_decoder_handles_crlf_comments_multiline_data_done_and_finish() {
+        let raw = concat!(
+            ": keepalive comment\r\n",
+            "data: line1\r\n",
+            "data:line2\n",
+            "\r\n",
+            "data: [DONE]\n\n",
+            "data:   \n\n",
+            "data: trailing_without_newline"
+        );
+        let mut dec = SseDecoder::new();
+        let mut events = dec.push(raw.as_bytes());
+        events.extend(dec.finish());
+        assert_eq!(events, vec!["line1\nline2", "trailing_without_newline"]);
+    }
+
+    proptest! {
+        #[test]
+        fn prop_sanitize_error_text_removes_key(
+            prefix in ".{0,32}",
+            suffix in ".{0,32}",
+            key in "sk-[A-Za-z0-9_\\-]{4,24}",
+        ) {
+            let text = format!("{prefix}{key}{suffix}");
+            let sanitized = sanitize_error_text(&text, &key);
+            prop_assert!(!sanitized.contains(&key));
+        }
+
+        #[test]
+        fn prop_sse_decoder_chunk_split_invariance(
+            lines in prop::collection::vec(
+                prop_oneof![
+                    Just(":comment".to_owned()),
+                    "[a-zA-Z0-9あいう🚀 ]{0,20}".prop_map(|s| format!("data: {s}")),
+                    Just(String::new()),
+                ],
+                1..24,
+            ),
+            use_crlf in any::<bool>(),
+            split_sizes in prop::collection::vec(1usize..=17, 1..32),
+        ) {
+            let sep = if use_crlf { "\r\n" } else { "\n" };
+            let stream = lines.join(sep) + sep;
+            let raw = stream.as_bytes();
+
+            let mut single = SseDecoder::new();
+            let mut expected = single.push(raw);
+            expected.extend(single.finish());
+
+            let mut chunked = SseDecoder::new();
+            let mut actual = Vec::new();
+            let mut pos = 0usize;
+            let mut idx = 0usize;
+            while pos < raw.len() {
+                let step = split_sizes[idx % split_sizes.len()];
+                let end = (pos + step).min(raw.len());
+                actual.extend(chunked.push(&raw[pos..end]));
+                pos = end;
+                idx += 1;
+            }
+            actual.extend(chunked.finish());
+
+            prop_assert_eq!(actual, expected);
+        }
+    }
+}

@@ -108,7 +108,36 @@ allow_extra_args = false
 
     let tmp = TempDir::new("cfg-full");
     fs::write(tmp.0.join(CONFIG_FILE_NAME), toml).expect("write amboss.toml");
-    let cfg = AmbossConfig::load_from_dir(&tmp.0).expect("valid spec toml");
+
+    // Verify `load_from_dir` matches the current platform's fail-closed rule for sandbox_exec.
+    let host_load = AmbossConfig::load_from_dir(&tmp.0);
+    if cfg!(target_os = "macos") {
+        assert!(
+            host_load.is_ok(),
+            "spec toml should load via load_from_dir on macOS: {host_load:?}"
+        );
+    } else {
+        assert!(
+            host_load.is_err(),
+            "spec toml with sandbox_exec and tasks must fail closed on non-macOS"
+        );
+    }
+
+    // Validate the macOS spec example OS-independently so full field checks run on Linux too.
+    let raw = fs::read_to_string(tmp.0.join(CONFIG_FILE_NAME)).expect("read amboss.toml");
+    let cfg: AmbossConfig = toml::from_str(&raw).expect("parse spec toml");
+    cfg.validate_for_platform(true)
+        .expect("spec toml should be valid on macOS");
+    assert!(
+        cfg.validate_for_platform(false).is_err(),
+        "spec toml with sandbox_exec and tasks must fail closed on non-macOS"
+    );
+
+    // Also exercise `load_from_dir` end-to-end on the current platform using a portable backend.
+    let local_toml = toml.replace(r#"backend = "sandbox_exec""#, r#"backend = "local""#);
+    fs::write(tmp.0.join(CONFIG_FILE_NAME), &local_toml).expect("write local amboss.toml");
+    let loaded = AmbossConfig::load_from_dir(&tmp.0).expect("load_from_dir with local backend");
+    assert_eq!(loaded.tasks, cfg.tasks);
 
     assert!(cfg.has_tasks());
     assert_eq!(cfg.tasks.len(), 2);
@@ -278,5 +307,25 @@ fn truncate_head_tail_utf8_preserves_boundaries_and_bounds() {
         );
         // Re-validating UTF-8 explicitly (and str slices never panic).
         assert!(std::str::from_utf8(out.as_bytes()).is_ok());
+    }
+}
+
+mod prop_tests {
+    use amboss_core::truncate_head_tail_utf8;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn prop_truncate_head_tail_utf8_invariants(input in ".*", max_bytes in 0usize..=512) {
+            let (out, trunc) = truncate_head_tail_utf8(&input, max_bytes);
+            prop_assert!(std::str::from_utf8(out.as_bytes()).is_ok());
+            prop_assert!(out.len() <= max_bytes, "out.len()={} > max_bytes={}", out.len(), max_bytes);
+            if input.len() <= max_bytes {
+                prop_assert!(!trunc);
+                prop_assert_eq!(out, input);
+            } else {
+                prop_assert!(trunc);
+            }
+        }
     }
 }
