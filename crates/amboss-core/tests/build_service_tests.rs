@@ -365,6 +365,14 @@ async fn timeout_kills_entire_process_group() {
     }
 }
 
+fn python3_bin() -> String {
+    if std::path::Path::new("/usr/bin/python3").is_file() {
+        "/usr/bin/python3".to_owned()
+    } else {
+        "python3".to_owned()
+    }
+}
+
 #[tokio::test]
 async fn output_truncation_is_utf8_safe_on_multibyte_output() {
     let tmp = TempDir::new("bs-trunc");
@@ -373,7 +381,7 @@ async fn output_truncation_is_utf8_safe_on_multibyte_output() {
         TaskDefinition {
             description: "prints lots of Japanese UTF-8".to_owned(),
             command: vec![
-                "/usr/bin/python3".to_owned(),
+                python3_bin(),
                 "-c".to_owned(),
                 "import sys; sys.stdout.write('先頭' + 'あいうえお' * 500 + '末尾'); sys.stderr.write('誤頭' + '日本語エラー' * 500 + '誤尾')".to_owned(),
             ],
@@ -551,4 +559,126 @@ async fn sandbox_exec_allows_workspace_write_and_blocks_outside_and_network() {
     );
 
     drop(listener);
+}
+
+#[test]
+fn seatbelt_profile_escapes_quotes_backslashes_and_spaces() {
+    let tricky_root = PathBuf::from(r#"/tmp/ws with "quotes" and \backslash"#);
+    let profile =
+        build_seatbelt_profile(&tricky_root, &[r#"sub "dir"\extra"#.to_owned()], false).unwrap();
+    assert!(
+        profile.contains(r#"(subpath "/tmp/ws with \"quotes\" and \\backslash")"#),
+        "profile={profile}"
+    );
+    assert!(
+        profile.contains(r#"sub \"dir\"\\extra"#),
+        "profile={profile}"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_tasks_share_session_approvals_safely() {
+    let tmp = TempDir::new("bs-concurrent");
+    let cfg = local_config_with_tasks([(
+        "echo_ok",
+        TaskDefinition {
+            description: "echo ok".to_owned(),
+            command: vec!["/bin/echo".to_owned(), "ok".to_owned()],
+            allow_extra_args: false,
+            arg_pattern: None,
+            require_approval: true,
+        },
+    )]);
+
+    let handler = Arc::new(RecordingApproval::new(ApprovalDecision::AllowSession));
+    let svc = Arc::new(BuildService::new(&cfg, &tmp.0, handler.clone()).unwrap());
+
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let svc_c = Arc::clone(&svc);
+        handles.push(tokio::spawn(async move {
+            svc_c
+                .run_task(TaskRequest {
+                    task: "echo_ok".to_owned(),
+                    args: vec![],
+                })
+                .await
+        }));
+    }
+
+    for h in handles {
+        let res = h.await.unwrap();
+        assert_eq!(res.exit_code, 0);
+        assert_eq!(res.rejected, None);
+    }
+    assert!(svc.is_session_approved("echo_ok"));
+    assert!(handler.calls.load(Ordering::SeqCst) >= 1);
+}
+
+mod prop_tests {
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+
+    use amboss_core::{
+        TaskDefinition, collect_child_env, compile_anchored_pattern, validate_extra_args,
+    };
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn prop_validate_extra_args_blocks_leading_dash_dotdot_and_multiline_bypass(
+            rest in "[a-zA-Z0-9_./\\-]{0,16}",
+            prefix in "[a-zA-Z0-9_]{0,8}",
+            suffix in "[a-zA-Z0-9_]{0,8}",
+        ) {
+            let task = TaskDefinition {
+                description: "permissive regex".to_owned(),
+                command: vec!["/bin/echo".to_owned()],
+                allow_extra_args: true,
+                arg_pattern: Some("(?s).*".to_owned()),
+                require_approval: false,
+            };
+            let permissive = compile_anchored_pattern("(?s).*").unwrap();
+
+            let dash_arg = format!("-{rest}");
+            prop_assert!(
+                validate_extra_args("t", &task, &[dash_arg], 16, Some(&permissive)).is_err()
+            );
+
+            let traversal_arg = format!("{prefix}/../{suffix}");
+            prop_assert!(
+                validate_extra_args("t", &task, &[traversal_arg], 16, Some(&permissive)).is_err()
+            );
+
+            // Even with (?m) embedded in arg_pattern, host \A...\z anchoring blocks newline bypasses.
+            let multiline_re = compile_anchored_pattern("(?m)^[a-z]+$").unwrap();
+            let bypass = format!("abc\n{suffix}");
+            prop_assert!(
+                validate_extra_args("t", &task, &[bypass], 16, Some(&multiline_re)).is_err()
+            );
+        }
+
+        #[test]
+        fn prop_collect_child_env_never_leaks_gemini_api_key(
+            extra_keys in prop::collection::vec("[A-Z0-9_]{0,16}", 0..12),
+            include_explicit_key in any::<bool>(),
+        ) {
+            let mut pass_env = extra_keys;
+            if include_explicit_key {
+                pass_env.push("GEMINI_API_KEY".to_owned());
+            }
+
+            let mut host: HashMap<String, OsString> = HashMap::new();
+            host.insert("PATH".to_owned(), OsString::from("/usr/bin"));
+            host.insert("GEMINI_API_KEY".to_owned(), OsString::from("sk-top-secret"));
+            for k in &pass_env {
+                if !k.is_empty() && k != "GEMINI_API_KEY" {
+                    host.insert(k.clone(), OsString::from("val"));
+                }
+            }
+
+            let collected = collect_child_env(&pass_env, |k| host.get(k).cloned());
+            prop_assert!(collected.iter().all(|(k, _)| k != "GEMINI_API_KEY"));
+        }
+    }
 }

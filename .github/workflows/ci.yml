@@ -1,0 +1,179 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly audit and build health check (Monday 00:00 UTC).
+    - cron: "0 0 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format and Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+          workspaces: |
+            . -> target
+            crates/amboss-guard -> crates/amboss-guard/target
+            crates/amboss-guard-fs -> crates/amboss-guard-fs/target
+            crates/amboss-js-guest -> crates/amboss-js-guest/target
+            crates/amboss-js-guest/wasi-stub -> crates/amboss-js-guest/wasi-stub/target
+
+      - name: Run formatting and clippy checks
+        run: cargo run --locked --package xtask -- ci-lint
+
+  host-test:
+    name: Host Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: host-test-${{ matrix.os }}
+          workspaces: |
+            . -> target
+            crates/amboss-guard -> crates/amboss-guard/target
+            crates/amboss-guard-fs -> crates/amboss-guard-fs/target
+            crates/amboss-js-guest -> crates/amboss-js-guest/target
+
+      - name: Run host tests across root workspace and guest crates
+        run: cargo run --locked --package xtask -- ci-test
+
+  wasm-build:
+    name: Build and Audit Wasm Sandbox
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain
+
+      - name: Cache WASI SDK 35.0
+        uses: actions/cache@v4
+        with:
+          path: .tmp/wasi-sdk/wasi-sdk-35.0
+          key: wasi-sdk-35.0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install wasm-tools and cargo-binstall
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools@1.258.0,cargo-binstall
+
+      - name: Cache wac-cli binary
+        id: cache-wac
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wac
+          key: wac-cli-0.12.1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install wac-cli 0.12.1
+        if: steps.cache-wac.outputs.cache-hit != 'true'
+        run: cargo binstall --no-confirm wac-cli@0.12.1 || cargo install --locked wac-cli --version 0.12.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm-build
+          workspaces: |
+            . -> target
+            crates/amboss-guard -> crates/amboss-guard/target
+            crates/amboss-guard-fs -> crates/amboss-guard-fs/target
+            crates/amboss-js-guest -> crates/amboss-js-guest/target
+            crates/amboss-js-guest/wasi-stub -> crates/amboss-js-guest/wasi-stub/target
+
+      - name: Run clippy on amboss-js-guest (wasm32-wasip3)
+        run: cargo run --locked --package xtask -- clippy-js-guest-wasm
+
+      - name: Build, compose, and audit 3-layer Wasm sandbox
+        run: cargo run --locked --package xtask -- build-wasm
+
+      - name: Upload composed Wasm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: amboss-sandbox-wasm
+          path: target/wasm/amboss_sandbox.wasm
+          if-no-files-found: error
+          retention-days: 7
+
+  wasm-e2e:
+    name: Wasm E2E Tests (${{ matrix.os }})
+    needs: [wasm-build]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm-e2e-${{ matrix.os }}
+          workspaces: |
+            . -> target
+
+      - name: Download composed Wasm artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: amboss-sandbox-wasm
+          path: target/wasm
+
+      - name: Verify embedded build and run 3-layer Wasm E2E tests
+        env:
+          AMBOSS_REQUIRE_WASM_TESTS: "1"
+        run: |
+          cargo build --workspace --locked
+          cargo test --locked -p amboss-core --test sandbox_tests
+
+  security-audit:
+    name: Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: security-audit
+          workspaces: |
+            . -> target
+
+      - name: Audit all Cargo.lock files
+        run: cargo run --locked --package xtask -- ci-audit

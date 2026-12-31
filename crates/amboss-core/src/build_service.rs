@@ -604,3 +604,52 @@ async fn join_capture(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn bounded_output_handles_split_multibyte_utf8_chunks() {
+        let text = "先頭🦀".to_owned() + &"日本語出力テスト".repeat(100) + "末尾😀";
+        let bytes = text.as_bytes();
+
+        for max_bytes in [0usize, 1, 7, 32, 80, 256] {
+            let mut cap = BoundedOutput::new(max_bytes);
+            // Feed 1 byte at a time to force splits across every UTF-8 sequence.
+            for chunk in bytes.chunks(1) {
+                cap.push(chunk);
+            }
+            let (out, trunc) = cap.finish();
+            assert!(std::str::from_utf8(out.as_bytes()).is_ok());
+            assert!(
+                out.len() <= max_bytes,
+                "max_bytes={max_bytes}, actual={}",
+                out.len()
+            );
+            assert!(trunc, "expected truncation for max_bytes={max_bytes}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn prop_bounded_output_invariants(
+            chunks in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..64), 0..16),
+            max_bytes in 0usize..=512,
+        ) {
+            let mut cap = BoundedOutput::new(max_bytes);
+            let mut total_raw = 0usize;
+            for chunk in &chunks {
+                total_raw += chunk.len();
+                cap.push(chunk);
+            }
+            let (out, trunc) = cap.finish();
+            prop_assert!(std::str::from_utf8(out.as_bytes()).is_ok());
+            prop_assert!(out.len() <= max_bytes, "out.len()={} > max_bytes={}", out.len(), max_bytes);
+            if total_raw > max_bytes {
+                prop_assert!(trunc);
+            }
+        }
+    }
+}
