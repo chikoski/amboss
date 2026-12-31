@@ -130,8 +130,14 @@ pub struct LlmResponse {
 
 #[derive(Debug, Error)]
 pub enum LlmError {
-    #[error("GEMINI_API_KEY is not set or empty")]
+    #[error(
+        "GEMINI_API_KEY is not set or empty, and no key is stored in the OS keychain \
+         (run `amboss auth login` or set GEMINI_API_KEY)"
+    )]
     MissingApiKey,
+
+    #[error("{0}")]
+    Auth(#[from] crate::auth::AuthError),
 
     #[error("LLM request failed with HTTP {status}: {message}")]
     ClientError { status: u16, message: String },

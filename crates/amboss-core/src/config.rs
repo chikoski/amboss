@@ -231,7 +231,7 @@ pub fn generate_default_config_template(is_macos: bool) -> String {
 
     format!(
         r#"[llm]
-# MVP supports "gemini" only. Set GEMINI_API_KEY in the environment.
+# MVP supports "gemini" only. Set GEMINI_API_KEY or run "amboss auth login".
 provider = "gemini"
 model = "gemini-2.5-pro"
 max_iterations = 20
