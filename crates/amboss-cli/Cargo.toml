@@ -14,13 +14,22 @@ anyhow.workspace = true
 async-trait.workspace = true
 clap.workspace = true
 futures-util = "0.3"
-keyring.workspace = true
+keyring-core.workspace = true
 reqwest = { version = "0.13", features = ["json", "stream"] }
 rpassword.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
+zbus-secret-service-keyring-store.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

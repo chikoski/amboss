@@ -108,9 +108,44 @@ impl OsKeychainStore {
         }
     }
 
-    fn entry(&self) -> Result<keyring::Entry, AuthError> {
+    fn entry(&self) -> Result<keyring_core::Entry, AuthError> {
         self.check_available()?;
-        keyring::Entry::new(&self.service, &self.account).map_err(map_keyring_error)
+        let store = build_platform_store()?;
+        keyring_core::Entry::new_in_store(&store, &self.service, &self.account)
+            .map_err(map_keyring_error)
+    }
+}
+
+fn build_platform_store() -> Result<std::sync::Arc<keyring_core::CredentialStore>, AuthError> {
+    #[cfg(target_os = "macos")]
+    {
+        apple_native_keyring_store::keychain::Store::new()
+            .map(|s| s as std::sync::Arc<keyring_core::CredentialStore>)
+            .map_err(map_keyring_error)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_native_keyring_store::Store::new()
+            .map(|s| s as std::sync::Arc<keyring_core::CredentialStore>)
+            .map_err(map_keyring_error)
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+    {
+        zbus_secret_service_keyring_store::Store::new()
+            .map(|s| s as std::sync::Arc<keyring_core::CredentialStore>)
+            .map_err(map_keyring_error)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd"
+    )))]
+    {
+        Err(AuthError::KeychainUnsupported {
+            detail: format!("unsupported platform `{}`", env::consts::OS),
+        })
     }
 }
 
@@ -128,7 +163,7 @@ impl SecretStore for OsKeychainStore {
         let entry = self.entry()?;
         match entry.get_password() {
             Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(err) => Err(map_keyring_error(err)),
         }
     }
@@ -142,23 +177,29 @@ impl SecretStore for OsKeychainStore {
         let entry = self.entry()?;
         match entry.delete_credential() {
             Ok(()) => Ok(true),
-            Err(keyring::Error::NoEntry) => Ok(false),
+            Err(keyring_core::Error::NoEntry) => Ok(false),
             Err(err) => Err(map_keyring_error(err)),
         }
     }
 }
 
-fn map_keyring_error(err: keyring::Error) -> AuthError {
+fn map_keyring_error(err: keyring_core::Error) -> AuthError {
     match err {
-        keyring::Error::BadEncoding(_) => AuthError::KeychainUnavailable {
+        keyring_core::Error::BadEncoding(_) => AuthError::KeychainUnavailable {
             detail: "stored credential is not valid UTF-8".to_owned(),
         },
-        keyring::Error::Ambiguous(items) => AuthError::KeychainUnavailable {
+        keyring_core::Error::BadDataFormat(_, _) => AuthError::KeychainUnavailable {
+            detail: "stored credential data is malformed".to_owned(),
+        },
+        keyring_core::Error::Ambiguous(items) => AuthError::KeychainUnavailable {
             detail: format!(
                 "multiple matching credentials ({}) found in OS keychain",
                 items.len()
             ),
         },
+        keyring_core::Error::NotSupportedByStore(detail) => {
+            AuthError::KeychainUnsupported { detail }
+        }
         other => AuthError::KeychainUnavailable {
             detail: other.to_string(),
         },
@@ -420,7 +461,7 @@ mod tests {
     #[test]
     fn map_keyring_error_redacts_secrets_and_guides_env_fallback() {
         let secret_bytes = b"raw-secret-bytes".to_vec();
-        let bad_encoding = map_keyring_error(keyring::Error::BadEncoding(secret_bytes));
+        let bad_encoding = map_keyring_error(keyring_core::Error::BadEncoding(secret_bytes));
         assert!(matches!(
             bad_encoding,
             AuthError::KeychainUnavailable { .. }
@@ -430,23 +471,38 @@ mod tests {
         assert!(msg.contains(GEMINI_API_KEY_ENV));
         assert!(!msg.contains("raw-secret-bytes"));
 
-        let cred1 = keyring::mock::MockCredential::default();
-        let cred2 = keyring::mock::MockCredential::default();
-        let ambiguous = map_keyring_error(keyring::Error::Ambiguous(vec![
-            Box::new(cred1),
-            Box::new(cred2),
-        ]));
+        let bad_data = map_keyring_error(keyring_core::Error::BadDataFormat(
+            b"malformed-secret-bytes".to_vec(),
+            Box::new(io::Error::other("bad format")),
+        ));
+        assert!(matches!(bad_data, AuthError::KeychainUnavailable { .. }));
+        let msg = bad_data.to_string();
+        assert!(msg.contains("malformed"));
+        assert!(msg.contains(GEMINI_API_KEY_ENV));
+        assert!(!msg.contains("malformed-secret-bytes"));
+
+        let mock_store: std::sync::Arc<keyring_core::CredentialStore> =
+            keyring_core::mock::Store::new().unwrap();
+        let entry1 = keyring_core::Entry::new_in_store(&mock_store, "svc", "usr").unwrap();
+        let entry2 = keyring_core::Entry::new_in_store(&mock_store, "svc", "usr").unwrap();
+        let ambiguous = map_keyring_error(keyring_core::Error::Ambiguous(vec![entry1, entry2]));
         assert!(matches!(ambiguous, AuthError::KeychainUnavailable { .. }));
         let msg = ambiguous.to_string();
         assert!(msg.contains("multiple matching credentials (2)"));
         assert!(msg.contains(GEMINI_API_KEY_ENV));
-        assert!(!msg.contains("MockCredential"));
+        assert!(!msg.contains("Cred"));
+
+        let unsupported = map_keyring_error(keyring_core::Error::NotSupportedByStore(
+            "backend disabled".to_owned(),
+        ));
+        assert!(matches!(unsupported, AuthError::KeychainUnsupported { .. }));
+        assert!(unsupported.to_string().contains(GEMINI_API_KEY_ENV));
 
         let cases = [
-            keyring::Error::NoStorageAccess(Box::new(io::Error::other("locked"))),
-            keyring::Error::PlatformFailure(Box::new(io::Error::other("dbus offline"))),
-            keyring::Error::TooLong("service".to_owned(), 64),
-            keyring::Error::Invalid("account".to_owned(), "empty".to_owned()),
+            keyring_core::Error::NoStorageAccess(Box::new(io::Error::other("locked"))),
+            keyring_core::Error::PlatformFailure(Box::new(io::Error::other("dbus offline"))),
+            keyring_core::Error::TooLong("service".to_owned(), 64),
+            keyring_core::Error::Invalid("account".to_owned(), "empty".to_owned()),
         ];
         for err in cases {
             let mapped = map_keyring_error(err);
