@@ -1,4 +1,4 @@
-use std::env;
+use std::env::VarError;
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,6 +9,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::auth::{AuthError, OsKeychainStore, SecretStore, resolve_api_key_with};
 use crate::llm::{
     ContentPart, LlmError, LlmProvider, LlmRequest, LlmResponse, Message, Role, ToolCall,
     ToolDeclaration, ensure_json_object,
@@ -61,8 +62,30 @@ impl fmt::Debug for GeminiClient {
 
 impl GeminiClient {
     pub fn from_config(config: &LlmConfig) -> Result<Self, LlmError> {
-        let api_key = env::var(GEMINI_API_KEY_ENV).map_err(|_| LlmError::MissingApiKey)?;
-        Self::new(api_key, config.model.clone())
+        let store = OsKeychainStore::default();
+        Self::from_config_with_store(config, &store)
+    }
+
+    pub fn from_config_with_store(
+        config: &LlmConfig,
+        store: &dyn SecretStore,
+    ) -> Result<Self, LlmError> {
+        Self::from_config_with(config, |k| std::env::var(k), store)
+    }
+
+    pub fn from_config_with<F>(
+        config: &LlmConfig,
+        env_lookup: F,
+        store: &dyn SecretStore,
+    ) -> Result<Self, LlmError>
+    where
+        F: Fn(&str) -> Result<String, VarError>,
+    {
+        let resolved = resolve_api_key_with(env_lookup, store).map_err(|err| match err {
+            AuthError::MissingApiKey => LlmError::MissingApiKey,
+            other => LlmError::Auth(other),
+        })?;
+        Self::new(resolved.api_key, config.model.clone())
     }
 
     pub fn new(api_key: impl Into<String>, model: impl Into<String>) -> Result<Self, LlmError> {
@@ -110,7 +133,7 @@ impl GeminiClient {
         let key_value =
             HeaderValue::from_str(&self.api_key).map_err(|_| LlmError::ClientError {
                 status: 0,
-                message: "GEMINI_API_KEY contains invalid HTTP header characters".to_owned(),
+                message: "Gemini API key contains invalid HTTP header characters".to_owned(),
             })?;
         headers.insert(GEMINI_API_KEY_HEADER, key_value);
         Ok(headers)

@@ -13,6 +13,10 @@ use clap::{Parser, Subcommand};
 
 use crate::agent::{AgentOutcome, AgentSession, JsExecutor, ToolExecutionEvent};
 use crate::approval::InteractiveApproval;
+use crate::auth::{
+    OsKeychainStore, prompt_password_hidden, run_auth_login_with, run_auth_logout_with,
+    run_auth_status_with,
+};
 use crate::gemini::GeminiClient;
 
 #[derive(Debug, Parser)]
@@ -37,6 +41,22 @@ pub struct Cli {
 pub enum Command {
     /// Create an amboss.toml template in the current directory.
     Init,
+    /// Manage Gemini API key credentials in the OS keychain.
+    Auth {
+        #[command(subcommand)]
+        action: AuthCommand,
+    },
+}
+
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum AuthCommand {
+    /// Store the Gemini API key in the OS keychain using hidden terminal input.
+    Login,
+    /// Show credential configuration status for GEMINI_API_KEY and the OS keychain.
+    Status,
+    /// Delete the stored Gemini API key from the OS keychain.
+    #[command(visible_alias = "delete")]
+    Logout,
 }
 
 struct CoreJsExecutor {
@@ -80,6 +100,28 @@ pub async fn run(cli: Cli) -> Result<()> {
     if matches!(cli.command, Some(Command::Init)) {
         let path = init_config_in_dir(&workspace_root, cfg!(target_os = "macos"))?;
         println!("Created {}", path.display());
+        return Ok(());
+    }
+
+    if let Some(Command::Auth { action }) = cli.command {
+        let store = OsKeychainStore::default();
+        let mut out = io::stdout();
+        match action {
+            AuthCommand::Login => {
+                run_auth_login_with(
+                    &store,
+                    prompt_password_hidden,
+                    |k| std::env::var(k),
+                    &mut out,
+                )?;
+            }
+            AuthCommand::Status => {
+                run_auth_status_with(&store, |k| std::env::var(k), &mut out)?;
+            }
+            AuthCommand::Logout => {
+                run_auth_logout_with(&store, |k| std::env::var(k), &mut out)?;
+            }
+        }
         return Ok(());
     }
 
